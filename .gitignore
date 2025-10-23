@@ -1,0 +1,24 @@
+# Large data files (download separately or generate locally)
+step1_1/*.npz
+step1_1/*.json
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Output directories
+step1_2/mrn/
+step1_3/search/
+step1_4/filter/
+step2/summary/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
