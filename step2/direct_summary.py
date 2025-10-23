@@ -1,37 +1,35 @@
 #!/usr/bin/env python3
 """
-Daily Summary Generation Script (Step 2)
+Direct Summary Generation Script (No Scoring)
 
-- Input: ticker, date, search_size
-- Selects news with score >= 4 from Step 1-4 results (filter_news.py)
-- Generates daily summary of selected news using GPT
-- Output: summary/gpt-5-mini/cosine-{search_size}/{date}/{ticker}.json
+- Input: ticker, date, search_size, top_k
+- Loads top-k news from Step 1-3 search results (no GPT scoring)
+- Directly generates summary using GPT with ticker description
+- GPT decides which news are relevant and summarizes them
+- Output: summary/gpt-5-mini-direct/cosine-{search_size}/top{top_k}/{date}/{ticker}.json
 
 Usage:
-    python daily_summary.py KZR 2025-08-26 300
-    python daily_summary.py AAPL 2025-02-01 50 --min-score 3
+    python direct_summary.py AAPL 2025-01-20 50 --top-k 10
+    python direct_summary.py TSLA 2025-01-20 50 --top-k 20
 """
 
 import os
 import json
 import argparse
 from pathlib import Path
-from typing import Dict, Any, List, Tuple, Optional
+from typing import Dict, Any, List, Tuple
 from datetime import datetime
 from openai import OpenAI
 from pydantic import BaseModel, Field
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from tqdm import tqdm
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 # Configuration
 STEP1_1_DIR = Path("../step1_1")
 STEP1_2_DIR = Path("../step1_2")
-STEP1_4_DIR = Path("../step1_4")
+STEP1_3_DIR = Path("../step1_3")
 GPT_MODEL = "gpt-5-mini"
-DEFAULT_MIN_SCORE = 4
-MAX_WORKERS = 50
+DEFAULT_TOP_K = 10
 
 # OpenAI API Key (from environment variable)
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
@@ -42,11 +40,11 @@ class NewsSummary(BaseModel):
     """News Summary"""
     summary: str = Field(
         ...,
-        description="Summary of the news article in relation to the ticker (2-4 sentences). If not relevant, state 'Not directly relevant to [ticker]. [Brief reason]'"
+        description="Summary of relevant news articles in relation to the ticker (3-5 sentences). Focus only on news that are directly or indirectly relevant to the company. If no news are relevant, state 'No directly relevant news found for [ticker].'"
     )
 
 
-def generate_daily_stock_news_summary_prompt(
+def generate_direct_summary_prompt(
     stock_ticker: str,
     stock_name: str,
     ticker_description: str,
@@ -55,7 +53,7 @@ def generate_daily_stock_news_summary_prompt(
     date: datetime,
 ) -> str:
     """
-    Generate daily summary prompt that processes multiple news at once
+    Generate direct summary prompt that asks GPT to select and summarize relevant news
 
     Args:
         stock_ticker: Ticker symbol
@@ -73,23 +71,28 @@ def generate_daily_stock_news_summary_prompt(
 {ticker_description}
 """ if ticker_description else ""
 
-    prompt = f"""Your objective is to summarize the content of the financial news articles related to '{stock_ticker}, {stock_name}'. Follow the #RULES stated below for the best practice.
+    prompt = f"""Your objective is to identify and summarize financial news articles that are relevant to '{stock_ticker}, {stock_name}'. Follow the #RULES stated below for the best practice.
 {company_info_section}
 #RULES:
 1. You are provided COMPANY INFORMATION which includes details about '{stock_ticker}, {stock_name}'.
-2. You are provided several ARTICLEs which may be related to '{stock_ticker}, {stock_name}'.
-3. The following financial ARTICLEs may or may not directly discuss '{stock_ticker}, {stock_name}'.
-4. Given the COMPANY INFORMATION of '{stock_ticker}, {stock_name}', please summarize ARTICLEs focusing only on facts related to the past, present, and future circumstance of '{stock_ticker}, {stock_name}'.
-5. Although an ARTICLE may not directly discuss '{stock_ticker}, {stock_name}', the ARTICLE can be related to '{stock_ticker}, {stock_name}' in the following aspects:
-   - broader impact on the product or service related to '{stock_ticker}, {stock_name}'
-   - rival company developing or offering a comparable product
-   - cooperative company collaborating or offering a complementary product or service
-   - regulatory or industry-wide developments affecting '{stock_ticker}, {stock_name}''s market (e.g., FDA, HHS policy changes)
-6. Please ignore any weird formatting in the ARTICLEs.
-7. The summary should include a recap of the ARTICLEs related to {stock_ticker}, {stock_name}, along with a clear rationale explaining their relevance.
-8. Output only the summary. Do not include any additional information but summary of the recent news related to '{stock_ticker}, {stock_name}'.
+2. You are provided several ARTICLEs which may or may not be related to '{stock_ticker}, {stock_name}'.
+3. Your task is to:
+   a) First, identify which ARTICLEs are relevant to '{stock_ticker}, {stock_name}'
+   b) Then, summarize ONLY the relevant articles
+4. An ARTICLE is considered relevant if it discusses:
+   - '{stock_ticker}, {stock_name}' directly
+   - Products or services offered by '{stock_ticker}, {stock_name}'
+   - Competitor companies in the same market
+   - Partner companies or suppliers
+   - Regulatory or industry-wide developments affecting '{stock_ticker}, {stock_name}''s market (e.g., FDA, HHS policy changes)
+   - Market trends that could impact '{stock_ticker}, {stock_name}''s business
+5. Please ignore any weird formatting in the ARTICLEs.
+6. The summary should focus on facts related to the past, present, and future circumstances of '{stock_ticker}, {stock_name}'.
+7. Include a clear rationale explaining the relevance of the news to '{stock_ticker}, {stock_name}'.
+8. Output only the summary. Do not list irrelevant articles or provide additional commentary.
 9. If a day (e.g. Monday, Tuesday, etc.) exists in the sentence, specify the date (e.g. January 20, 2025) by considering that the article is published on '{date.strftime('%Y-%m-%d')}'.
 10. If a month (e.g. June, July, etc.) is contained in the sentence, specify the year (e.g. June, 2025) by considering that the article is published in '{date.strftime('%Y-%m')}'.
+11. If none of the articles are relevant, simply state "No directly relevant news found for {stock_ticker}."
 """
 
     for i, (headline, body) in enumerate(zip(headlines, bodies)):
@@ -156,64 +159,57 @@ def load_ticker_info(ticker: str) -> Tuple[str, str]:
     return company_name, description
 
 
-def load_filtered_news(ticker: str, date: str, search_size: int, min_score: int) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def load_top_k_news(ticker: str, date: str, search_size: int, top_k: int) -> List[Dict[str, Any]]:
     """
-    Load news with score >= min_score from Step 1-4 results
+    Load top-k news from Step 1-3 search results (based on similarity score)
 
     Args:
         ticker: Ticker symbol
         date: Date (YYYY-MM-DD)
         search_size: Search size
-        min_score: Minimum score
+        top_k: Number of top news to select
 
     Returns:
-        (selected news list, all news list)
+        List of top-k news items
     """
-    # Step 1-4 filter results directory
-    filter_dir = STEP1_4_DIR / "filter" / GPT_MODEL / f"cosine-{search_size}" / date / ticker.upper()
+    # Step 1-3 search results file
+    search_file = STEP1_3_DIR / "search" / "linq-v2" / f"cosine-{search_size}" / date / f"{ticker.upper()}.json"
 
-    if not filter_dir.exists():
-        raise FileNotFoundError(f"Filter results not found: {filter_dir}")
+    if not search_file.exists():
+        raise FileNotFoundError(f"Search results not found: {search_file}")
 
-    # Load all JSON files
-    json_files = list(filter_dir.glob("*.json"))
+    with open(search_file, 'r', encoding='utf-8') as f:
+        search_data = json.load(f)
 
-    if not json_files:
-        raise FileNotFoundError(f"No filtered news found in {filter_dir}")
+    # Extract news_ids and cosine_scores
+    news_ids = search_data.get('news_ids', [])
+    cosine_scores_dict = search_data.get('cosine_scores', {})
 
-    news_list = []
-    for json_file in json_files:
-        with open(json_file, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-            news_list.append(data)
+    print(f"📁 Loading search results:")
+    print(f"   File: {search_file}")
+    print(f"   Total results: {len(news_ids)} items\n")
 
-    print(f"📁 Loading filter results:")
-    print(f"   Directory: {filter_dir}")
-    print(f"   Total news: {len(news_list)} items\n")
+    # Select top-k news (already sorted by similarity score in descending order)
+    top_k_count = min(top_k, len(news_ids))
+    top_k_news_ids = news_ids[:top_k_count]
 
-    # Filter by score >= min_score
-    selected_news = [n for n in news_list if n.get('score', 0) >= min_score]
+    # Create list of news items with IDs and scores
+    top_k_news = []
+    for news_id in top_k_news_ids:
+        score = cosine_scores_dict.get(news_id, 0.0)
+        top_k_news.append({
+            'news_id': news_id,
+            'similarity_score': score
+        })
 
-    print(f"📊 News filtering:")
-    print(f"   Minimum score: {min_score}")
-    print(f"   Selected news: {len(selected_news)} items\n")
-
-    if not selected_news:
-        print(f"⚠️  No news with score >= {min_score}.")
-        return [], news_list
-
-    # Print score distribution
-    score_dist = {}
-    for n in selected_news:
-        score = n.get('score', 0)
-        score_dist[score] = score_dist.get(score, 0) + 1
-
-    print(f"📈 Selected news score distribution:")
-    for score in sorted(score_dist.keys(), reverse=True):
-        print(f"   Score {score}: {score_dist[score]} items")
+    print(f"📊 Selecting top-{top_k} news:")
+    print(f"   Selected: {len(top_k_news)} items")
+    if top_k_news:
+        print(f"   Top similarity score: {top_k_news[0]['similarity_score']:.4f}")
+        print(f"   Bottom similarity score: {top_k_news[-1]['similarity_score']:.4f}")
     print()
 
-    return selected_news, news_list
+    return top_k_news
 
 
 def load_news_content(news_id: str, date: str) -> Tuple[str, str]:
@@ -244,28 +240,28 @@ def load_news_content(news_id: str, date: str) -> Tuple[str, str]:
     return headline, body
 
 
-def generate_daily_summary(
+def generate_direct_summary(
     ticker: str,
     date: str,
     search_size: int,
-    min_score: int = DEFAULT_MIN_SCORE,
+    top_k: int = DEFAULT_TOP_K,
     api_key: str = None
 ) -> Dict[str, Any]:
     """
-    Generate daily summary (processes all news at once to create single summary)
+    Generate direct summary (GPT selects and summarizes relevant news from top-k)
 
     Args:
         ticker: Ticker symbol
         date: Date (YYYY-MM-DD)
         search_size: Search size
-        min_score: Minimum score (default: 4)
+        top_k: Number of top news to consider (default: 10)
         api_key: OpenAI API key
 
     Returns:
         Result dictionary
     """
     print(f"{'='*80}")
-    print(f"Daily Summary Generation (Step 2)")
+    print(f"Direct Summary Generation (No Scoring)")
     print(f"{'='*80}\n")
 
     # OpenAI client
@@ -279,20 +275,21 @@ def generate_daily_summary(
     # 1. Load ticker information
     company_name, ticker_description = load_ticker_info(ticker)
 
-    # 2. Load filtered news
-    selected_news, all_news = load_filtered_news(ticker, date, search_size, min_score)
+    # 2. Load top-k news from search results
+    top_k_news = load_top_k_news(ticker, date, search_size, top_k)
 
-    if not selected_news:
-        print("⚠️  No news selected")
+    if not top_k_news:
+        print("⚠️  No news found")
         return None
 
     # 3. Collect news headlines and bodies
     headlines = []
     bodies = []
     news_ids = []
+    similarity_scores = []
 
     print(f"📰 Loading news content...")
-    for news_data in selected_news:
+    for news_data in top_k_news:
         news_id = news_data['news_id']
         headline, body = load_news_content(news_id, date)
 
@@ -300,6 +297,7 @@ def generate_daily_summary(
             headlines.append(headline)
             bodies.append(body)
             news_ids.append(news_id)
+            similarity_scores.append(news_data.get('similarity_score', 0.0))
 
     print(f"   Loading complete: {len(headlines)} articles\n")
 
@@ -310,7 +308,7 @@ def generate_daily_summary(
     # 4. Generate prompt
     date_obj = datetime.strptime(date, '%Y-%m-%d')
 
-    prompt = generate_daily_stock_news_summary_prompt(
+    prompt = generate_direct_summary_prompt(
         stock_ticker=ticker.upper(),
         stock_name=company_name,
         ticker_description=ticker_description,
@@ -319,12 +317,13 @@ def generate_daily_summary(
         date=date_obj
     )
 
-    print(f"🚀 Generating summary...")
+    print(f"🚀 Generating direct summary...")
     print(f"   Prompt length: {len(prompt):,} chars")
-    print(f"   Number of articles: {len(headlines)}\n")
+    print(f"   Number of articles: {len(headlines)}")
+    print(f"   Top-k: {top_k}\n")
 
     # 5. GPT API call using Structured Outputs
-    system_message = "You are a senior financial analyst specializing in summarizing industry news and competitive intelligence."
+    system_message = "You are a senior financial analyst specializing in identifying relevant news and summarizing industry developments and competitive intelligence."
 
     try:
         response = client.beta.chat.completions.parse(
@@ -354,7 +353,7 @@ def generate_daily_summary(
         return None
 
     # 6. Save results
-    output_dir = Path("summary") / GPT_MODEL / f"cosine-{search_size}" / date
+    output_dir = Path("summary") / f"{GPT_MODEL}-direct" / f"cosine-{search_size}" / f"top{top_k}" / date
     output_dir.mkdir(parents=True, exist_ok=True)
 
     output_file = output_dir / f"{ticker.upper()}.json"
@@ -370,7 +369,7 @@ def generate_daily_summary(
         f.write(f"TICKER: {ticker.upper()}\n")
         f.write(f"DATE: {date}\n")
         f.write(f"SEARCH_SIZE: {search_size}\n")
-        f.write(f"MIN_SCORE: {min_score}\n")
+        f.write(f"TOP_K: {top_k}\n")
         f.write(f"NEWS_USED: {len(headlines)}\n")
         f.write("="*80 + "\n\n")
 
@@ -396,12 +395,13 @@ def generate_daily_summary(
         "ticker": ticker.upper(),
         "company_name": company_name,
         "search_size": search_size,
-        "min_score": min_score,
-        "total_filtered_news": len(selected_news),
+        "top_k": top_k,
         "news_used": len(headlines),
         "news_ids": news_ids,
+        "similarity_scores": similarity_scores,
         "summary": summary,
-        "llm_model": GPT_MODEL
+        "llm_model": GPT_MODEL,
+        "method": "direct_summary"
     }
 
     with open(output_file, 'w', encoding='utf-8') as f:
@@ -422,35 +422,35 @@ def generate_daily_summary(
 def main():
     """Main function"""
     parser = argparse.ArgumentParser(
-        description="Generate daily summary from filtered news (Step 2)",
+        description="Generate direct summary from top-k search results (no scoring)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python daily_summary.py KZR 2025-08-26 300
-    python daily_summary.py AAPL 2025-02-01 50 --min-score 3
-    python daily_summary.py TSLA 2025-01-30 100 --min-score 5
+    python direct_summary.py AAPL 2025-01-20 50 --top-k 10
+    python direct_summary.py TSLA 2025-01-20 50 --top-k 20
+    python direct_summary.py MSFT 2025-01-20 100 --top-k 15
         """
     )
     parser.add_argument(
         'ticker',
         type=str,
-        help='Ticker symbol (e.g., KZR, AAPL)'
+        help='Ticker symbol (e.g., AAPL, TSLA)'
     )
     parser.add_argument(
         'date',
         type=str,
-        help='Date (YYYY-MM-DD format, e.g., 2025-08-26)'
+        help='Date (YYYY-MM-DD format, e.g., 2025-01-20)'
     )
     parser.add_argument(
         'search_size',
         type=int,
-        help='Search size (value used in Step 1-3, e.g., 300)'
+        help='Search size (value used in Step 1-3, e.g., 50, 100)'
     )
     parser.add_argument(
-        '--min-score',
+        '--top-k',
         type=int,
-        default=DEFAULT_MIN_SCORE,
-        help=f'Minimum score (default: {DEFAULT_MIN_SCORE})'
+        default=DEFAULT_TOP_K,
+        help=f'Number of top news to consider (default: {DEFAULT_TOP_K})'
     )
     parser.add_argument(
         '--api-key',
@@ -466,15 +466,15 @@ Examples:
         datetime.strptime(args.date, '%Y-%m-%d')
     except ValueError:
         print(f"❌ Error: Invalid date format '{args.date}'")
-        print("Correct format: YYYY-MM-DD (e.g., 2025-08-26)")
+        print("Correct format: YYYY-MM-DD (e.g., 2025-01-20)")
         return 1
 
     # Generate summary
-    result = generate_daily_summary(
+    result = generate_direct_summary(
         ticker=args.ticker,
         date=args.date,
         search_size=args.search_size,
-        min_score=args.min_score,
+        top_k=args.top_k,
         api_key=args.api_key
     )
 
@@ -484,9 +484,8 @@ Examples:
         print(f"{'='*80}")
         print(f"   Ticker: {result['ticker']}")
         print(f"   Date: {result['date']}")
-        print(f"   Filtered news: {result['total_filtered_news']} items")
+        print(f"   Top-k: {result['top_k']}")
         print(f"   News used: {result['news_used']} items")
-        print(f"   Minimum score: {result['min_score']}")
         return 0
     else:
         print(f"{'='*80}")

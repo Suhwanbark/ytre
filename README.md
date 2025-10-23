@@ -4,6 +4,9 @@ A complete ETL pipeline for analyzing financial news relevance to stock tickers 
 
 ## Pipeline Overview
 
+### Two Approaches for News Summarization
+
+#### Approach 1: Score-based (Traditional Pipeline)
 ```
 Step 1-1: Ticker Embeddings Generation
     ↓
@@ -11,9 +14,20 @@ Step 1-2: News Embeddings Generation (Multi-GPU)
     ↓
 Step 1-3: Similarity Search (Cosine)
     ↓
-Step 1-4: GPT Filtering (Structured Outputs)
+Step 1-4: GPT Filtering (Structured Outputs, 1-5 scoring)
     ↓
-Step 2: Daily Summary Generation
+Step 2: Daily Summary Generation (score ≥ 3)
+```
+
+#### Approach 2: Direct Summary (No Scoring)
+```
+Step 1-1: Ticker Embeddings Generation
+    ↓
+Step 1-2: News Embeddings Generation (Multi-GPU)
+    ↓
+Step 1-3: Similarity Search (Cosine)
+    ↓
+Step 2: Direct Summary (GPT selects & summarizes top-k news directly)
 ```
 
 ## Prerequisites
@@ -42,6 +56,7 @@ export MONGODB_URI="your-mongodb-connection-string"
 prep_embedding/
 ├── README.md
 ├── run_pipeline.py                    # Main pipeline runner (Step 1-1 to 1-4)
+├── direct_summary.py                  # Direct summary (no scoring approach)
 ├── step1_1/
 │   ├── generate_ticker_embeddings.py  # Reference only (NPZ already generated)
 │   ├── ticker_consolidated_data.json  # Ticker metadata (137MB, needed for scoring)
@@ -53,7 +68,8 @@ prep_embedding/
 ├── step1_4/
 │   └── filter_news.py
 └── step2/
-    └── daily_summary.py
+    ├── daily_summary.py               # Score-based summary
+    └── direct_summary.py              # Direct summary (alternative)
 ```
 
 **Total size:** ~227MB
@@ -124,19 +140,41 @@ python filter_news.py AAPL 2025-01-20 300
 - **Output:** `filter/gpt-5-mini/cosine-{SIZE}/{DATE}/{TICKER}/{news_id}.json`
 
 #### Step 2: Generate Daily Summary
+
+**Option A: Score-based Summary (Traditional)**
 ```bash
 cd step2
 python daily_summary.py AAPL 2025-01-20 300
 ```
 
 **Features:**
-- Consolidates all score ≥4 news into single summary
+- Consolidates all score ≥3 news into single summary
 - Uses GPT-5-mini with Structured Outputs
 - Includes company context (ticker description)
 - **Output:** `summary/gpt-5-mini/cosine-{SIZE}/{DATE}/{TICKER}.json`
 
 **Optional parameters:**
-- `--min-score`: Minimum score threshold (default: 4)
+- `--min-score`: Minimum score threshold (default: 3)
+- `--api-key`: OpenAI API key (overrides environment variable)
+
+**Option B: Direct Summary (No Scoring)**
+```bash
+# From root directory
+python direct_summary.py AAPL 2025-01-20 50 --top-k 10
+
+# Or from step2 directory
+cd step2
+python direct_summary.py AAPL 2025-01-20 50 --top-k 10
+```
+
+**Features:**
+- GPT directly selects relevant news from top-k candidates
+- Single API call (vs. N+1 calls in score-based approach)
+- Faster processing
+- **Output:** `step2/summary/gpt-5-mini-direct/cosine-{SIZE}/top{K}/{DATE}/{TICKER}.json`
+
+**Optional parameters:**
+- `--top-k`: Number of top news to consider (default: 10)
 - `--api-key`: OpenAI API key (overrides environment variable)
 
 ## Output Structure
