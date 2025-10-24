@@ -1,31 +1,15 @@
 # Financial News Analysis Pipeline
 
-A complete ETL pipeline for analyzing financial news relevance to stock tickers using embeddings and GPT-based filtering.
+A streamlined ETL pipeline for analyzing financial news relevance to stock tickers using embeddings and GPT-based direct summarization.
 
 ## Pipeline Overview
 
-### Two Approaches for News Summarization
-
-#### Approach 1: Score-based (Traditional Pipeline)
 ```
-Step 1-1: Ticker Embeddings Generation
+Step 1-1: Ticker Embeddings Generation (Pre-generated)
     ↓
 Step 1-2: News Embeddings Generation (Multi-GPU)
     ↓
-Step 1-3: Similarity Search (Cosine)
-    ↓
-Step 1-4: GPT Filtering (Structured Outputs, 1-5 scoring)
-    ↓
-Step 2: Daily Summary Generation (score ≥ 3)
-```
-
-#### Approach 2: Direct Summary (No Scoring)
-```
-Step 1-1: Ticker Embeddings Generation
-    ↓
-Step 1-2: News Embeddings Generation (Multi-GPU)
-    ↓
-Step 1-3: Similarity Search (Cosine)
+Step 1-3: Similarity Search (Cosine, All News)
     ↓
 Step 2: Direct Summary (GPT selects & summarizes top-k news directly)
 ```
@@ -55,48 +39,49 @@ export MONGODB_URI="your-mongodb-connection-string"
 ```
 prep_embedding/
 ├── README.md
-├── run_pipeline.py                    # Main pipeline runner (Step 1-1 to 1-4)
-├── direct_summary.py                  # Direct summary (no scoring approach)
+├── run_pipeline.py                    # Main pipeline runner (Step 1-1 to Step 2)
 ├── step1_1/
 │   ├── generate_ticker_embeddings.py  # Reference only (NPZ already generated)
-│   ├── ticker_consolidated_data.json  # Ticker metadata (137MB, needed for scoring)
+│   ├── ticker_consolidated_data.json  # Ticker metadata (137MB, needed for summary)
 │   └── ticker_embeddings.npz          # Pre-generated ticker embeddings (90MB)
 ├── step1_2/
-│   └── generate_news_embeddings.py
+│   └── generate_news_embeddings.py    # Multi-GPU news embedding generation
 ├── step1_3/
-│   └── search_news.py
-├── step1_4/
-│   └── filter_news.py
+│   └── search_news.py                 # Similarity search (cosine)
 └── step2/
-    ├── daily_summary.py               # Score-based summary
-    └── direct_summary.py              # Direct summary (alternative)
+    └── direct_summary.py              # Direct GPT-based summarization
 ```
 
 **Total size:** ~227MB
 
 **Note:** Large JSON files `prep_company_profile.json` and `prep_filing.json` (1.3GB total)
 are NOT included to reduce repository size. The essential `ticker_consolidated_data.json` (137MB)
-is included as it's needed for GPT scoring prompts in Step 1-4.
+is included as it's needed for GPT prompts in Step 2.
 
 ## Usage
 
-### Running the Full Pipeline (Step 1-1 to 1-4)
+### Running the Full Pipeline (Recommended)
 
 ```bash
-python run_pipeline.py <TICKER> <DATE> <SEARCH_SIZE>
+python run_pipeline.py <TICKER> <DATE> <TOP_K>
 ```
 
 **Examples:**
 ```bash
-python run_pipeline.py AAPL 2025-01-20 300
-python run_pipeline.py TSLA 2025-01-30 100
+# Get summary from top 10 most similar news
+python run_pipeline.py AAPL 2025-01-20 10
+
+# Get summary from top 20 most similar news
+python run_pipeline.py TSLA 2025-01-30 20
+
+# Get summary from top 50 most similar news
 python run_pipeline.py MSFT 2025-02-01 50
 ```
 
 **Parameters:**
 - `TICKER`: Stock ticker symbol (e.g., AAPL, TSLA, MSFT)
 - `DATE`: Date in YYYY-MM-DD format
-- `SEARCH_SIZE`: Number of top similar news to retrieve (e.g., 50, 100, 300)
+- `TOP_K`: Number of top similar news to use for summary (e.g., 10, 20, 50)
 
 ### Running Individual Steps
 
@@ -122,59 +107,26 @@ python generate_news_embeddings.py 2025-01-20
 #### Step 1-3: Similarity Search
 ```bash
 cd step1_3
-python search_news.py AAPL 2025-01-20 300
+python search_news.py AAPL 2025-01-20 999999
 ```
 
-**Output:** `search/linq-v2/cosine-{SIZE}/{DATE}/{TICKER}.json`
+**Note:** Use a large number (e.g., 999999) to get all news sorted by similarity.
 
-#### Step 1-4: GPT Filtering
-```bash
-cd step1_4
-python filter_news.py AAPL 2025-01-20 300
-```
+**Output:** `search/linq-v2/all/{DATE}/{TICKER}.json`
 
-**Features:**
-- Uses OpenAI GPT-5-mini with Structured Outputs
-- Scores news relevance from 1 (lowest) to 5 (highest)
-- Parallel processing with 100 workers
-- **Output:** `filter/gpt-5-mini/cosine-{SIZE}/{DATE}/{TICKER}/{news_id}.json`
-
-#### Step 2: Generate Daily Summary
-
-**Option A: Score-based Summary (Traditional)**
+#### Step 2: Generate Direct Summary
 ```bash
 cd step2
-python daily_summary.py AAPL 2025-01-20 300
-```
-
-**Features:**
-- Consolidates all score ≥3 news into single summary
-- Uses GPT-5-mini with Structured Outputs
-- Includes company context (ticker description)
-- **Output:** `summary/gpt-5-mini/cosine-{SIZE}/{DATE}/{TICKER}.json`
-
-**Optional parameters:**
-- `--min-score`: Minimum score threshold (default: 3)
-- `--api-key`: OpenAI API key (overrides environment variable)
-
-**Option B: Direct Summary (No Scoring)**
-```bash
-# From root directory
-python direct_summary.py AAPL 2025-01-20 50 --top-k 10
-
-# Or from step2 directory
-cd step2
-python direct_summary.py AAPL 2025-01-20 50 --top-k 10
+python direct_summary.py AAPL 2025-01-20 10
 ```
 
 **Features:**
 - GPT directly selects relevant news from top-k candidates
-- Single API call (vs. N+1 calls in score-based approach)
-- Faster processing
-- **Output:** `step2/summary/gpt-5-mini-direct/cosine-{SIZE}/top{K}/{DATE}/{TICKER}.json`
+- Single API call for efficiency
+- Includes company context (ticker description)
+- **Output:** `summary/gpt-5-mini-direct/top{K}/{DATE}/{TICKER}.json`
 
 **Optional parameters:**
-- `--top-k`: Number of top news to consider (default: 10)
 - `--api-key`: OpenAI API key (overrides environment variable)
 
 ## Output Structure
@@ -184,42 +136,31 @@ python direct_summary.py AAPL 2025-01-20 50 --top-k 10
 {
   "ticker": "AAPL",
   "date": "2025-01-20",
-  "search_size": 300,
-  "results": [
-    {
-      "news_id": "68aab77972a5230a2f868aaa",
-      "cosine_score": 0.8523,
-      "rank": 1
-    }
-  ]
+  "embedding_model": "linq-v2",
+  "search_way": "cosine",
+  "search_size": 1755,
+  "news_ids": ["news_id_1", "news_id_2", ...],
+  "cosine_scores": {
+    "news_id_1": 0.8523,
+    "news_id_2": 0.8102,
+    ...
+  }
 }
 ```
 
-### Step 1-4 Output (Filtered News)
-```json
-{
-  "date": "2025-01-20",
-  "ticker": "AAPL",
-  "news_id": "68aab77972a5230a2f868aaa",
-  "score": 5,
-  "cosine_score": 0.8523,
-  "llm_model": "gpt-5-mini"
-}
-```
-
-### Step 2 Output (Daily Summary)
+### Step 2 Output (Direct Summary)
 ```json
 {
   "date": "2025-01-20",
   "ticker": "AAPL",
   "company_name": "Apple Inc.",
-  "search_size": 300,
-  "min_score": 4,
-  "total_filtered_news": 15,
-  "news_used": 15,
+  "top_k": 10,
+  "news_used": 10,
   "news_ids": ["68aab77972a5230a2f868aaa", ...],
-  "summary": "Consolidated summary of all relevant news articles...",
-  "llm_model": "gpt-5-mini"
+  "similarity_scores": [0.8523, 0.8102, ...],
+  "summary": "Summary of relevant news articles...",
+  "llm_model": "gpt-5-mini",
+  "method": "direct_summary"
 }
 ```
 
@@ -231,8 +172,7 @@ python direct_summary.py AAPL 2025-01-20 50 --top-k 10
 
 ### Performance Settings
 - **Step 1-2**: Multi-GPU processing (auto-detects available GPUs)
-- **Step 1-4**: 100 parallel workers for GPT scoring
-- **Step 2**: 50 parallel workers for summary generation (when processing individually)
+- **Step 2**: Single API call per ticker (efficient)
 
 ### MongoDB Configuration
 Edit `step1_2/generate_news_embeddings.py` to configure MongoDB connection:
@@ -247,11 +187,11 @@ COLLECTION_NAME = "your-collection-name"
 The pipeline intelligently skips already-processed steps:
 - **Step 1-2**: Skips if news embeddings already exist (checks for `embedding` field)
 - **Step 1-3**: Skips if search results file exists
-- **Step 1-4**: Skips individual news files that already exist
+- **Step 2**: Skips if summary file exists
 
 ## Error Handling
 
-- All API calls include timeout settings (90-120 seconds)
+- All API calls include timeout settings (90 seconds)
 - Failed API calls are logged to `logs/` directories
 - Progress tracking with tqdm progress bars
 - Comprehensive error messages for debugging
@@ -268,26 +208,7 @@ Optional:
 ## Logging
 
 All steps produce detailed logs:
-- **Step 1-4**: `filter/.../logs/{news_id}.txt` - Full GPT prompts and responses
-- **Step 2**: `summary/.../logs/{TICKER}.txt` - Full summary generation logs
-
-## Score Distribution
-
-After Step 1-4 completes, run_pipeline.py displays score statistics:
-```
-📊 Score Statistics
-================================================================================
-
-Total news: 300 items
-
-Score 5:  25 items ( 8.3%) ████
-Score 4:  45 items (15.0%) ███████
-Score 3: 120 items (40.0%) ████████████████████
-Score 2:  80 items (26.7%) █████████████
-Score 1:  30 items (10.0%) █████
-
-Average score: 3.15
-```
+- **Step 2**: `summary/.../logs/{TICKER}.txt` - Full summary generation logs including prompts and responses
 
 ## Troubleshooting
 
@@ -303,6 +224,10 @@ Average score: 3.15
 ### "CUDA out of memory"
 - Reduce batch size in Step 1-2
 - Reduce number of GPUs used
+
+### "Search results not found"
+- Make sure Step 1-3 has completed successfully
+- Check that the search results are in `step1_3/search/linq-v2/all/{DATE}/{TICKER}.json`
 
 ## License
 

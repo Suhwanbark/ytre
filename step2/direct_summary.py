@@ -159,21 +159,20 @@ def load_ticker_info(ticker: str) -> Tuple[str, str]:
     return company_name, description
 
 
-def load_top_k_news(ticker: str, date: str, search_size: int, top_k: int) -> List[Dict[str, Any]]:
+def load_top_k_news(ticker: str, date: str, top_k: int) -> List[Dict[str, Any]]:
     """
     Load top-k news from Step 1-3 search results (based on similarity score)
 
     Args:
         ticker: Ticker symbol
         date: Date (YYYY-MM-DD)
-        search_size: Search size
         top_k: Number of top news to select
 
     Returns:
         List of top-k news items
     """
-    # Step 1-3 search results file
-    search_file = STEP1_3_DIR / "search" / "linq-v2" / f"cosine-{search_size}" / date / f"{ticker.upper()}.json"
+    # Step 1-3 search results file (from 'all' directory)
+    search_file = STEP1_3_DIR / "search" / "linq-v2" / "all" / date / f"{ticker.upper()}.json"
 
     if not search_file.exists():
         raise FileNotFoundError(f"Search results not found: {search_file}")
@@ -243,7 +242,6 @@ def load_news_content(news_id: str, date: str) -> Tuple[str, str]:
 def generate_direct_summary(
     ticker: str,
     date: str,
-    search_size: int,
     top_k: int = DEFAULT_TOP_K,
     api_key: str = None
 ) -> Dict[str, Any]:
@@ -253,7 +251,6 @@ def generate_direct_summary(
     Args:
         ticker: Ticker symbol
         date: Date (YYYY-MM-DD)
-        search_size: Search size
         top_k: Number of top news to consider (default: 10)
         api_key: OpenAI API key
 
@@ -276,7 +273,7 @@ def generate_direct_summary(
     company_name, ticker_description = load_ticker_info(ticker)
 
     # 2. Load top-k news from search results
-    top_k_news = load_top_k_news(ticker, date, search_size, top_k)
+    top_k_news = load_top_k_news(ticker, date, top_k)
 
     if not top_k_news:
         print("⚠️  No news found")
@@ -353,7 +350,7 @@ def generate_direct_summary(
         return None
 
     # 6. Save results
-    output_dir = Path("summary") / f"{GPT_MODEL}-direct" / f"cosine-{search_size}" / f"top{top_k}" / date
+    output_dir = Path("summary") / f"{GPT_MODEL}-direct" / f"top{top_k}" / date
     output_dir.mkdir(parents=True, exist_ok=True)
 
     output_file = output_dir / f"{ticker.upper()}.json"
@@ -368,7 +365,6 @@ def generate_direct_summary(
         f.write("="*80 + "\n")
         f.write(f"TICKER: {ticker.upper()}\n")
         f.write(f"DATE: {date}\n")
-        f.write(f"SEARCH_SIZE: {search_size}\n")
         f.write(f"TOP_K: {top_k}\n")
         f.write(f"NEWS_USED: {len(headlines)}\n")
         f.write("="*80 + "\n\n")
@@ -394,7 +390,6 @@ def generate_direct_summary(
         "date": date,
         "ticker": ticker.upper(),
         "company_name": company_name,
-        "search_size": search_size,
         "top_k": top_k,
         "news_used": len(headlines),
         "news_ids": news_ids,
@@ -426,9 +421,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python direct_summary.py AAPL 2025-01-20 50 --top-k 10
-    python direct_summary.py TSLA 2025-01-20 50 --top-k 20
-    python direct_summary.py MSFT 2025-01-20 100 --top-k 15
+    python direct_summary.py AAPL 2025-01-20 10
+    python direct_summary.py TSLA 2025-01-20 20
+    python direct_summary.py MSFT 2025-01-20 15
         """
     )
     parser.add_argument(
@@ -442,15 +437,9 @@ Examples:
         help='Date (YYYY-MM-DD format, e.g., 2025-01-20)'
     )
     parser.add_argument(
-        'search_size',
+        'top_k',
         type=int,
-        help='Search size (value used in Step 1-3, e.g., 50, 100)'
-    )
-    parser.add_argument(
-        '--top-k',
-        type=int,
-        default=DEFAULT_TOP_K,
-        help=f'Number of top news to consider (default: {DEFAULT_TOP_K})'
+        help='Number of top news to consider (e.g., 10, 20, 50)'
     )
     parser.add_argument(
         '--api-key',
@@ -473,7 +462,6 @@ Examples:
     result = generate_direct_summary(
         ticker=args.ticker,
         date=args.date,
-        search_size=args.search_size,
         top_k=args.top_k,
         api_key=args.api_key
     )

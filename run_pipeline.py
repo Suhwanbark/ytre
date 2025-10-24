@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Full Pipeline Execution Script (Step 1-1 through Step 1-4)
+Full Pipeline Execution Script (Step 1-1 through Step 2)
 
 Step 1-1: Check ticker embeddings (assumed to be already generated)
 Step 1-2: Fetch news from MongoDB + generate embeddings
 Step 1-3: Ticker-news similarity search
-Step 1-4: GPT scoring (Structured Outputs)
+Step 2: Generate direct summary (direct_summary.py)
 
 Usage:
-    python run_pipeline.py AAPL 2025-02-01 50
-    python run_pipeline.py TSLA 2025-01-30 100
+    python run_pipeline.py AAPL 2025-02-01 10
+    python run_pipeline.py TSLA 2025-01-30 20
 """
 
 import sys
@@ -21,7 +21,7 @@ from datetime import datetime
 # Add each step directory to Python path
 sys.path.insert(0, str(Path(__file__).parent / "step1_2"))
 sys.path.insert(0, str(Path(__file__).parent / "step1_3"))
-sys.path.insert(0, str(Path(__file__).parent / "step1_4"))
+sys.path.insert(0, str(Path(__file__).parent / "step2"))
 
 
 def check_ticker_embedding_exists(ticker: str) -> bool:
@@ -139,14 +139,13 @@ def run_step2_news_embedding(date: str) -> bool:
         return False
 
 
-def run_step3_search(ticker: str, date: str, search_size: int) -> bool:
+def run_step3_search(ticker: str, date: str) -> bool:
     """
-    Step 1-3: Ticker-news similarity search
+    Step 1-3: Ticker-news similarity search (all news)
 
     Args:
         ticker: Ticker symbol
         date: Date (YYYY-MM-DD)
-        search_size: Search size
 
     Returns:
         Success status
@@ -156,26 +155,45 @@ def run_step3_search(ticker: str, date: str, search_size: int) -> bool:
     print(f"{'='*80}")
 
     # Check if search results already exist
-    search_file = Path(f"step1_3/search/linq-v2/cosine-{search_size}/{date}/{ticker.upper()}.json")
+    search_file = Path(f"step1_3/search/linq-v2/all/{date}/{ticker.upper()}.json")
     if search_file.exists():
         print(f"✅ Search results already exist")
         print(f"   File: {search_file}")
         print(f"   ⏭️  Skip Step 1-3")
         return True
 
-    print(f"🚀 Searching for similarity...")
+    print(f"🚀 Searching for similarity (all news)...")
 
     try:
         # Import search_news module from Step 1-3
         os.chdir("step1_3")
 
-        # Set command line arguments
+        # Set command line arguments (use very large number to get all)
         original_argv = sys.argv
-        sys.argv = ['search_news.py', ticker, date, str(search_size)]
+        sys.argv = ['search_news.py', ticker, date, '999999']
 
         # Execute module
         import search_news
         search_news.main()
+
+        # Rename output to 'all' directory
+        old_file = Path(f"search/linq-v2/cosine-999999/{date}/{ticker.upper()}.json")
+        new_dir = Path(f"search/linq-v2/all/{date}")
+        new_dir.mkdir(parents=True, exist_ok=True)
+        new_file = new_dir / f"{ticker.upper()}.json"
+
+        if old_file.exists():
+            import shutil
+            shutil.move(str(old_file), str(new_file))
+            # Clean up old directory if empty
+            old_dir = old_file.parent
+            if old_dir.exists() and not any(old_dir.iterdir()):
+                old_dir.rmdir()
+                # Try to remove parent directories if empty
+                try:
+                    old_dir.parent.rmdir()
+                except:
+                    pass
 
         # Return to original directory
         os.chdir("..")
@@ -186,50 +204,60 @@ def run_step3_search(ticker: str, date: str, search_size: int) -> bool:
 
     except Exception as e:
         print(f"❌ Step 1-3 failed: {e}")
+        import traceback
+        traceback.print_exc()
         os.chdir("..")
         sys.argv = original_argv
         return False
 
 
-def run_step4_filter(ticker: str, date: str, search_size: int) -> bool:
+def run_step2_direct_summary(ticker: str, date: str, top_k: int) -> bool:
     """
-    Step 1-4: GPT scoring (Structured Outputs)
+    Step 2: Generate direct summary (direct_summary.py)
 
     Args:
         ticker: Ticker symbol
         date: Date (YYYY-MM-DD)
-        search_size: Search size
+        top_k: Number of top news to use
 
     Returns:
         Success status
     """
     print(f"\n{'='*80}")
-    print(f"Step 1-4: GPT Scoring")
+    print(f"Step 2: Generate Direct Summary")
     print(f"{'='*80}")
 
-    print(f"🚀 Starting GPT scoring...")
+    # Check if summary already exists
+    summary_file = Path(f"step2/summary/gpt-5-mini-direct/top{top_k}/{date}/{ticker.upper()}.json")
+    if summary_file.exists():
+        print(f"✅ Summary already exists")
+        print(f"   File: {summary_file}")
+        print(f"   ⏭️  Skip Step 2")
+        return True
+
+    print(f"🚀 Generating direct summary...")
 
     try:
-        # Import filter_news module from Step 1-4
-        os.chdir("step1_4")
+        # Import direct_summary module from Step 2
+        os.chdir("step2")
 
         # Set command line arguments
         original_argv = sys.argv
-        sys.argv = ['filter_news.py', ticker, date, str(search_size)]
+        sys.argv = ['direct_summary.py', ticker, date, str(top_k)]
 
         # Execute module
-        import filter_news
-        filter_news.main()
+        import direct_summary
+        direct_summary.main()
 
         # Return to original directory
         os.chdir("..")
         sys.argv = original_argv
 
-        print(f"✅ Step 1-4 complete")
+        print(f"✅ Step 2 complete")
         return True
 
     except Exception as e:
-        print(f"❌ Step 1-4 failed: {e}")
+        print(f"❌ Step 2 failed: {e}")
         import traceback
         traceback.print_exc()
         os.chdir("..")
@@ -240,13 +268,13 @@ def run_step4_filter(ticker: str, date: str, search_size: int) -> bool:
 def main():
     """Main function"""
     parser = argparse.ArgumentParser(
-        description="Execute full pipeline (Step 1-4)",
+        description="Execute full pipeline (Step 1-1 through Step 2)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python run_pipeline.py AAPL 2025-02-01 50
-    python run_pipeline.py TSLA 2025-01-30 100
-    python run_pipeline.py MSFT 2025-02-01 200
+    python run_pipeline.py AAPL 2025-02-01 10
+    python run_pipeline.py TSLA 2025-01-30 20
+    python run_pipeline.py MSFT 2025-02-01 15
         """
     )
 
@@ -261,9 +289,9 @@ Examples:
         help='Date (YYYY-MM-DD format, e.g., 2025-02-01)'
     )
     parser.add_argument(
-        'search_size',
+        'top_k',
         type=int,
-        help='Search size (e.g., 50, 100, 300)'
+        help='Number of top news to use for summary (e.g., 10, 20, 50)'
     )
 
     args = parser.parse_args()
@@ -282,24 +310,24 @@ Examples:
     print(f"\nInput parameters:")
     print(f"  - Ticker: {args.ticker}")
     print(f"  - Date: {args.date}")
-    print(f"  - Search size: {args.search_size}")
+    print(f"  - Top-k: {args.top_k}")
 
     start_time = datetime.now()
 
-    # Step 1: Check ticker embedding
+    # Step 1-1: Check ticker embedding
     if not check_ticker_embedding_exists(args.ticker):
         return 1
 
-    # Step 2: Generate news embeddings
+    # Step 1-2: Generate news embeddings
     if not run_step2_news_embedding(args.date):
         return 1
 
-    # Step 3: Similarity search
-    if not run_step3_search(args.ticker, args.date, args.search_size):
+    # Step 1-3: Similarity search (all news)
+    if not run_step3_search(args.ticker, args.date):
         return 1
 
-    # Step 4: GPT scoring
-    if not run_step4_filter(args.ticker, args.date, args.search_size):
+    # Step 2: Generate direct summary
+    if not run_step2_direct_summary(args.ticker, args.date, args.top_k):
         return 1
 
     # Complete
@@ -310,53 +338,36 @@ Examples:
     print(f"{'='*80}")
     print(f"Elapsed time: {elapsed}")
     print(f"\nFinal results:")
-    print(f"  - Search results: step1_3/search/linq-v2/cosine-{args.search_size}/{args.date}/{args.ticker.upper()}.json")
-    print(f"  - Filter results: step1_4/filter/gpt-5-mini/cosine-{args.search_size}/{args.date}/{args.ticker.upper()}/")
+    print(f"  - Search results: step1_3/search/linq-v2/all/{args.date}/{args.ticker.upper()}.json")
+    print(f"  - Direct summary: step2/summary/gpt-5-mini-direct/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
 
-    # Print score statistics
+    # Print summary preview
     print(f"\n{'='*80}")
-    print(f"📊 Score Statistics")
+    print(f"📝 Direct Summary Preview (Step 2)")
     print(f"{'='*80}")
 
-    filter_dir = Path(f"step1_4/filter/gpt-5-mini/cosine-{args.search_size}/{args.date}/{args.ticker.upper()}")
+    summary_file = Path(f"step2/summary/gpt-5-mini-direct/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
+    if summary_file.exists():
+        try:
+            import json
+            with open(summary_file, 'r', encoding='utf-8') as f:
+                summary_data = json.load(f)
 
-    if filter_dir.exists():
-        # Collect scores from all JSON files
-        import json
-        score_counts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
-        total_files = 0
+            summary_text = summary_data.get('summary', '')
+            news_used = summary_data.get('news_used', 0)
+            top_k = summary_data.get('top_k', 0)
 
-        for json_file in filter_dir.glob("*.json"):
-            try:
-                with open(json_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    score = data.get('score')
-                    if score and 1 <= score <= 5:
-                        score_counts[score] += 1
-                        total_files += 1
-            except Exception as e:
-                continue
-
-        if total_files > 0:
-            print(f"\nTotal news: {total_files} items\n")
-
-            # Print counts and percentages by score
-            for score in range(5, 0, -1):  # Reverse order from 5 to 1
-                count = score_counts[score]
-                percentage = (count / total_files * 100) if total_files > 0 else 0
-                bar_length = int(percentage / 2)  # 50% = 25 chars
-                bar = '█' * bar_length
-
-                print(f"Score {score}: {count:3d} items ({percentage:5.1f}%) {bar}")
-
-            # Calculate average score
-            total_score = sum(score * count for score, count in score_counts.items())
-            avg_score = total_score / total_files if total_files > 0 else 0
-            print(f"\nAverage score: {avg_score:.2f}")
-        else:
-            print("⚠️  No score data available.")
+            print(f"\nTop-k news considered: {top_k} items")
+            print(f"News used for summary: {news_used} items")
+            print(f"\nSummary preview:")
+            print(f"{'-'*80}")
+            preview = summary_text[:500] + "..." if len(summary_text) > 500 else summary_text
+            print(preview)
+            print(f"{'-'*80}")
+        except Exception as e:
+            print(f"⚠️  Error reading summary: {e}")
     else:
-        print("⚠️  Filter results directory not found.")
+        print("⚠️  Summary file not found.")
 
     return 0
 
