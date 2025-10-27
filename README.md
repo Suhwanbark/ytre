@@ -1,6 +1,6 @@
 # Financial News Analysis Pipeline
 
-A streamlined ETL pipeline for analyzing financial news relevance to stock tickers using embeddings and GPT-based direct summarization.
+A streamlined ETL pipeline for analyzing financial news relevance to stock tickers using embeddings and GPT-based direct summarization, with integration into existing MongoDB commentary system.
 
 ## Pipeline Overview
 
@@ -12,6 +12,8 @@ Step 1-2: News Embeddings Generation (Multi-GPU)
 Step 1-3: Similarity Search (Cosine, All News)
     ↓
 Step 2: Direct Summary (GPT selects & summarizes top-k news directly)
+    ↓
+Step 3: Integrate Summary into MongoDB Commentary (Optional)
 ```
 
 ## Prerequisites
@@ -39,7 +41,7 @@ export MONGODB_URI="your-mongodb-connection-string"
 ```
 prep_embedding/
 ├── README.md
-├── run_pipeline.py                    # Main pipeline runner (Step 1-1 to Step 2)
+├── run_pipeline.py                    # Main pipeline runner (Step 1-1 to Step 3)
 ├── step1_1/
 │   ├── generate_ticker_embeddings.py  # Reference only (NPZ already generated)
 │   ├── ticker_consolidated_data.json  # Ticker metadata (137MB, needed for summary)
@@ -48,8 +50,11 @@ prep_embedding/
 │   └── generate_news_embeddings.py    # Multi-GPU news embedding generation
 ├── step1_3/
 │   └── search_news.py                 # Similarity search (cosine)
-└── step2/
-    └── direct_summary.py              # Direct GPT-based summarization
+├── step2/
+│   └── direct_summary.py              # Direct GPT-based summarization
+└── step3/
+    ├── integrate_summary.py           # Integrate summary into MongoDB commentary
+    └── daily_stock_news_summary (1).py  # Prompt generation utilities
 ```
 
 **Total size:** ~227MB
@@ -63,25 +68,34 @@ is included as it's needed for GPT prompts in Step 2.
 ### Running the Full Pipeline (Recommended)
 
 ```bash
-python run_pipeline.py <TICKER> <DATE> <TOP_K>
+python run_pipeline.py <TICKER> <DATE> <TOP_K> [--until-step STEP]
 ```
 
 **Examples:**
 ```bash
-# Get summary from top 10 most similar news
+# Run full pipeline (Step 1-3, default)
 python run_pipeline.py AAPL 2025-01-20 10
 
-# Get summary from top 20 most similar news
-python run_pipeline.py TSLA 2025-01-30 20
+# Run until Step 1 (Embeddings & Search only)
+python run_pipeline.py AAPL 2025-01-20 10 --until-step 1
 
-# Get summary from top 50 most similar news
-python run_pipeline.py MSFT 2025-02-01 50
+# Run until Step 2 (Embeddings, Search, & Summary)
+python run_pipeline.py TSLA 2025-01-30 20 --until-step 2
+
+# Run until Step 3 (Full pipeline with MongoDB integration)
+python run_pipeline.py MSFT 2025-02-01 15 --until-step 3
 ```
 
 **Parameters:**
 - `TICKER`: Stock ticker symbol (e.g., AAPL, TSLA, MSFT)
 - `DATE`: Date in YYYY-MM-DD format
 - `TOP_K`: Number of top similar news to use for summary (e.g., 10, 20, 50)
+- `--until-step`: (Optional) Run pipeline until this step (1, 2, or 3). Default: 3
+
+**Step Selection Guide:**
+- **Step 1**: Use when you only need similarity search results
+- **Step 2**: Use when you need news summary but don't have MongoDB commentary data
+- **Step 3**: Use when you want to integrate summary into existing MongoDB commentary system
 
 ### Running Individual Steps
 
@@ -129,6 +143,27 @@ python direct_summary.py AAPL 2025-01-20 10
 **Optional parameters:**
 - `--api-key`: OpenAI API key (overrides environment variable)
 
+#### Step 3: Integrate Summary into MongoDB Commentary
+```bash
+cd step3
+python integrate_summary.py AAPL 2025-01-20 --top-k 10
+```
+
+**Features:**
+- Loads summary from Step 2
+- Fetches existing commentary prompt from MongoDB (requires `quotePermId`)
+- Inserts daily news summary into existing prompt
+- Generates updated commentary with new information
+- **Output:** `output/top{K}/{DATE}/{TICKER}.json`
+
+**Optional parameters:**
+- `--api-key`: OpenAI API key (overrides environment variable)
+
+**Requirements:**
+- Step 2 must be completed first
+- MongoDB must have existing commentary data for the ticker/date
+- **Note:** Currently requires `quotePermId` mapping (see Limitations section)
+
 ## Output Structure
 
 ### Step 1-3 Output (Search Results)
@@ -164,6 +199,37 @@ python direct_summary.py AAPL 2025-01-20 10
 }
 ```
 
+### Step 3 Output (Integrated Commentary)
+```json
+{
+  "date": "2025-01-20",
+  "ticker": "AAPL",
+  "company_name": "Apple Inc.",
+  "top_k": 10,
+  "prev_commentary": {
+    "score": 65,
+    "price_lowerbound": 180.5,
+    "price_upperbound": 195.2,
+    "commentary": "Previous commentary text..."
+  },
+  "new_commentary": {
+    "score": 68,
+    "price_lowerbound": 182.3,
+    "price_upperbound": 197.8,
+    "commentary": "Updated commentary with new summary..."
+  },
+  "added_prompt": {
+    "only_added": "Daily news summary section...",
+    "full": "Complete prompt with summary integrated..."
+  },
+  "llm_model": "gpt-5-mini",
+  "method": "integrate_summary"
+}
+```
+
+**Additional Files:**
+- `logs/{TICKER}.txt`: Detailed comparison of previous and new commentary
+
 ## Configuration
 
 ### Models Used
@@ -188,6 +254,7 @@ The pipeline intelligently skips already-processed steps:
 - **Step 1-2**: Skips if news embeddings already exist (checks for `embedding` field)
 - **Step 1-3**: Skips if search results file exists
 - **Step 2**: Skips if summary file exists
+- **Step 3**: Skips if integrated commentary file exists
 
 ## Error Handling
 
@@ -208,7 +275,26 @@ Optional:
 ## Logging
 
 All steps produce detailed logs:
-- **Step 2**: `summary/.../logs/{TICKER}.txt` - Full summary generation logs including prompts and responses
+- **Step 2**: `step2/summary/.../logs/{TICKER}.txt` - Full summary generation logs including prompts and responses
+- **Step 3**: `step3/output/.../logs/{TICKER}.txt` - Commentary comparison and integration details
+
+## Limitations
+
+### Step 3 (MongoDB Integration)
+
+**Current Limitation:**
+- Step 3 requires existing commentary data in MongoDB with `quotePermId` field
+- The mapping from `ticker` → `quotePermId` is not currently automated
+- MongoDB stores commentary using `quotePermId` (not ticker symbol)
+
+**Workaround:**
+- Use `--until-step 2` to run pipeline without MongoDB integration
+- Step 2 output provides complete news summary that can be used independently
+- For Step 3, ensure the ticker has existing commentary data in MongoDB
+
+**Future Enhancement:**
+- Automated ticker → quotePermId mapping through additional MongoDB collections
+- Support for tickers without existing commentary data
 
 ## Troubleshooting
 
@@ -228,6 +314,21 @@ All steps produce detailed logs:
 ### "Search results not found"
 - Make sure Step 1-3 has completed successfully
 - Check that the search results are in `step1_3/search/linq-v2/all/{DATE}/{TICKER}.json`
+
+### "Commentary not found in MongoDB" (Step 3)
+- Verify the ticker has existing commentary data in MongoDB
+- Check if the date exists in the `master_score` collection
+- Use `--until-step 2` to skip Step 3 and only generate summary
+- Run the provided diagnostic scripts:
+  ```bash
+  python check_mongodb.py KZR              # Check available dates for ticker
+  python check_mongodb.py --date 2025-01-20  # Check available tickers for date
+  ```
+
+### Step 3 fails but Step 1-2 succeeded
+- This is expected if MongoDB doesn't have commentary data
+- Use `--until-step 2` option to only generate summaries
+- Step 2 output is self-contained and useful without Step 3
 
 ## License
 

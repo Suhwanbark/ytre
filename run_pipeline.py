@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Full Pipeline Execution Script (Step 1-1 through Step 2)
+Full Pipeline Execution Script (Step 1-1 through Step 3)
 
 Step 1-1: Check ticker embeddings (assumed to be already generated)
 Step 1-2: Fetch news from MongoDB + generate embeddings
 Step 1-3: Ticker-news similarity search
 Step 2: Generate direct summary (direct_summary.py)
+Step 3: Integrate summary into MongoDB prompt and generate final commentary
 
 Usage:
     python run_pipeline.py AAPL 2025-02-01 10
@@ -22,6 +23,7 @@ from datetime import datetime
 sys.path.insert(0, str(Path(__file__).parent / "step1_2"))
 sys.path.insert(0, str(Path(__file__).parent / "step1_3"))
 sys.path.insert(0, str(Path(__file__).parent / "step2"))
+sys.path.insert(0, str(Path(__file__).parent / "step3"))
 
 
 def check_ticker_embedding_exists(ticker: str) -> bool:
@@ -247,14 +249,18 @@ def run_step2_direct_summary(ticker: str, date: str, top_k: int) -> bool:
 
         # Execute module
         import direct_summary
-        direct_summary.main()
+        result = direct_summary.main()
 
         # Return to original directory
         os.chdir("..")
         sys.argv = original_argv
 
-        print(f"✅ Step 2 complete")
-        return True
+        if result == 0:
+            print(f"✅ Step 2 complete")
+            return True
+        else:
+            print(f"❌ Step 2 failed with exit code {result}")
+            return False
 
     except Exception as e:
         print(f"❌ Step 2 failed: {e}")
@@ -265,16 +271,74 @@ def run_step2_direct_summary(ticker: str, date: str, top_k: int) -> bool:
         return False
 
 
+def run_step3_integrate_summary(ticker: str, date: str, top_k: int) -> bool:
+    """
+    Step 3: Integrate summary into MongoDB prompt and generate final commentary
+
+    Args:
+        ticker: Ticker symbol
+        date: Date (YYYY-MM-DD)
+        top_k: Number of top news used in step2
+
+    Returns:
+        Success status
+    """
+    print(f"\n{'='*80}")
+    print(f"Step 3: Integrate Summary & Generate Commentary")
+    print(f"{'='*80}")
+
+    # Check if output already exists
+    output_file = Path(f"step3/output/top{top_k}/{date}/{ticker.upper()}.json")
+    if output_file.exists():
+        print(f"✅ Integrated commentary already exists")
+        print(f"   File: {output_file}")
+        print(f"   ⏭️  Skip Step 3")
+        return True
+
+    print(f"🚀 Integrating summary and generating commentary...")
+
+    try:
+        # Import integrate_summary module from Step 3
+        os.chdir("step3")
+
+        # Set command line arguments
+        original_argv = sys.argv
+        sys.argv = ['integrate_summary.py', ticker, date, '--top-k', str(top_k)]
+
+        # Execute module
+        import integrate_summary
+        result = integrate_summary.main()
+
+        # Return to original directory
+        os.chdir("..")
+        sys.argv = original_argv
+
+        if result == 0:
+            print(f"✅ Step 3 complete")
+            return True
+        else:
+            print(f"❌ Step 3 failed with exit code {result}")
+            return False
+
+    except Exception as e:
+        print(f"❌ Step 3 failed: {e}")
+        import traceback
+        traceback.print_exc()
+        os.chdir("..")
+        sys.argv = original_argv
+        return False
+
+
 def main():
     """Main function"""
     parser = argparse.ArgumentParser(
-        description="Execute full pipeline (Step 1-1 through Step 2)",
+        description="Execute full pipeline (Step 1-1 through Step 3)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    python run_pipeline.py AAPL 2025-02-01 10
-    python run_pipeline.py TSLA 2025-01-30 20
-    python run_pipeline.py MSFT 2025-02-01 15
+    python run_pipeline.py AAPL 2025-02-01 10                    # Run all steps (1-3)
+    python run_pipeline.py TSLA 2025-01-30 20 --until-step 2     # Run until step 2
+    python run_pipeline.py MSFT 2025-02-01 15 --until-step 1     # Run until step 1 only
         """
     )
 
@@ -293,6 +357,13 @@ Examples:
         type=int,
         help='Number of top news to use for summary (e.g., 10, 20, 50)'
     )
+    parser.add_argument(
+        '--until-step',
+        type=int,
+        default=3,
+        choices=[1, 2, 3],
+        help='Run pipeline until this step (1=Step1 only, 2=Step1-2, 3=Step1-3, default: 3)'
+    )
 
     args = parser.parse_args()
 
@@ -304,13 +375,21 @@ Examples:
         print("Correct format: YYYY-MM-DD (e.g., 2025-02-01)")
         return 1
 
+    # Determine step range
+    step_names = {
+        1: "Step 1 (Embeddings & Search)",
+        2: "Step 2 (Direct Summary)",
+        3: "Step 3 (Integrate Summary)"
+    }
+
     print(f"{'='*80}")
-    print(f"Execute Full Pipeline")
+    print(f"Execute Pipeline: Step 1-1 through Step {args.until_step}")
     print(f"{'='*80}")
     print(f"\nInput parameters:")
     print(f"  - Ticker: {args.ticker}")
     print(f"  - Date: {args.date}")
     print(f"  - Top-k: {args.top_k}")
+    print(f"  - Until step: {args.until_step} ({step_names[args.until_step]})")
 
     start_time = datetime.now()
 
@@ -326,8 +405,60 @@ Examples:
     if not run_step3_search(args.ticker, args.date):
         return 1
 
+    # Stop here if until_step is 1
+    if args.until_step == 1:
+        elapsed = datetime.now() - start_time
+        print(f"\n{'='*80}")
+        print(f"✅ Pipeline complete (until Step 1)!")
+        print(f"{'='*80}")
+        print(f"Elapsed time: {elapsed}")
+        print(f"\nFinal results:")
+        print(f"  - Search results: step1_3/search/linq-v2/all/{args.date}/{args.ticker.upper()}.json")
+        return 0
+
     # Step 2: Generate direct summary
     if not run_step2_direct_summary(args.ticker, args.date, args.top_k):
+        return 1
+
+    # Stop here if until_step is 2
+    if args.until_step == 2:
+        elapsed = datetime.now() - start_time
+        print(f"\n{'='*80}")
+        print(f"✅ Pipeline complete (until Step 2)!")
+        print(f"{'='*80}")
+        print(f"Elapsed time: {elapsed}")
+        print(f"\nFinal results:")
+        print(f"  - Search results: step1_3/search/linq-v2/all/{args.date}/{args.ticker.upper()}.json")
+        print(f"  - Direct summary: step2/summary/gpt-5-mini-direct/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
+
+        # Print summary preview
+        print(f"\n{'='*80}")
+        print(f"📝 Direct Summary Preview (Step 2)")
+        print(f"{'='*80}")
+
+        summary_file = Path(f"step2/summary/gpt-5-mini-direct/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
+        if summary_file.exists():
+            try:
+                import json
+                with open(summary_file, 'r', encoding='utf-8') as f:
+                    summary_data = json.load(f)
+
+                summary_text = summary_data.get('summary', '')
+                news_used = summary_data.get('news_used', 0)
+
+                print(f"\nNews used for summary: {news_used} items")
+                print(f"\nSummary preview:")
+                print(f"{'-'*80}")
+                preview = summary_text[:500] + "..." if len(summary_text) > 500 else summary_text
+                print(preview)
+                print(f"{'-'*80}")
+            except Exception as e:
+                print(f"⚠️  Error reading summary: {e}")
+
+        return 0
+
+    # Step 3: Integrate summary and generate final commentary
+    if not run_step3_integrate_summary(args.ticker, args.date, args.top_k):
         return 1
 
     # Complete
@@ -340,34 +471,36 @@ Examples:
     print(f"\nFinal results:")
     print(f"  - Search results: step1_3/search/linq-v2/all/{args.date}/{args.ticker.upper()}.json")
     print(f"  - Direct summary: step2/summary/gpt-5-mini-direct/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
+    print(f"  - Final commentary: step3/output/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
 
-    # Print summary preview
+    # Print final commentary preview
     print(f"\n{'='*80}")
-    print(f"📝 Direct Summary Preview (Step 2)")
+    print(f"📝 Final Commentary Preview (Step 3)")
     print(f"{'='*80}")
 
-    summary_file = Path(f"step2/summary/gpt-5-mini-direct/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
-    if summary_file.exists():
+    output_file = Path(f"step3/output/top{args.top_k}/{args.date}/{args.ticker.upper()}.json")
+    if output_file.exists():
         try:
             import json
-            with open(summary_file, 'r', encoding='utf-8') as f:
-                summary_data = json.load(f)
+            with open(output_file, 'r', encoding='utf-8') as f:
+                result_data = json.load(f)
 
-            summary_text = summary_data.get('summary', '')
-            news_used = summary_data.get('news_used', 0)
-            top_k = summary_data.get('top_k', 0)
+            prev_score = result_data.get('prev_commentary', {}).get('score', 'N/A')
+            new_score = result_data.get('new_commentary', {}).get('score', 'N/A')
+            new_commentary = result_data.get('new_commentary', {}).get('commentary', '')
 
-            print(f"\nTop-k news considered: {top_k} items")
-            print(f"News used for summary: {news_used} items")
-            print(f"\nSummary preview:")
+            print(f"\nScore comparison:")
+            print(f"  - Previous score: {prev_score}")
+            print(f"  - New score: {new_score}")
+            print(f"\nNew commentary preview:")
             print(f"{'-'*80}")
-            preview = summary_text[:500] + "..." if len(summary_text) > 500 else summary_text
+            preview = new_commentary[:500] + "..." if len(new_commentary) > 500 else new_commentary
             print(preview)
             print(f"{'-'*80}")
         except Exception as e:
-            print(f"⚠️  Error reading summary: {e}")
+            print(f"⚠️  Error reading final commentary: {e}")
     else:
-        print("⚠️  Summary file not found.")
+        print("⚠️  Final commentary file not found.")
 
     return 0
 

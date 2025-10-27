@@ -8,6 +8,7 @@ Ticker Embedding Generation Script
 """
 
 import json
+import gzip
 import os
 import torch
 from sentence_transformers import SentenceTransformer
@@ -116,9 +117,9 @@ def main():
     print('Starting Ticker Embedding Generation (Multi-GPU)')
     print('=' * 80)
 
-    # 1. Load ticker_consolidated_data.json
+    # 1. Load ticker_consolidated_data.json.gz
     print('\n1. Loading consolidated data...')
-    with open('ticker_consolidated_data.json', 'r', encoding='utf-8') as f:
+    with gzip.open('ticker_consolidated_data.json.gz', 'rt', encoding='utf-8') as f:
         ticker_data = json.load(f)
 
     print(f'   - Total tickers: {len(ticker_data)}')

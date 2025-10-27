@@ -15,6 +15,7 @@ Usage:
 
 import os
 import json
+import gzip
 import argparse
 from pathlib import Path
 from typing import Dict, Any, List, Tuple
@@ -117,13 +118,13 @@ def load_ticker_info(ticker: str) -> Tuple[str, str]:
     Returns:
         (company_name, ticker_description)
     """
-    # Load ticker_consolidated_data.json file
-    consolidated_file = STEP1_1_DIR / "ticker_consolidated_data.json"
+    # Load ticker_consolidated_data.json.gz file
+    consolidated_file = STEP1_1_DIR / "ticker_consolidated_data.json.gz"
 
     if not consolidated_file.exists():
         raise FileNotFoundError(f"Ticker consolidated data not found: {consolidated_file}")
 
-    with open(consolidated_file, 'r', encoding='utf-8') as f:
+    with gzip.open(consolidated_file, 'rt', encoding='utf-8') as f:
         all_data = json.load(f)
 
     ticker_upper = ticker.upper()
