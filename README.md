@@ -162,7 +162,6 @@ python integrate_summary.py AAPL 2025-01-20 --top-k 10
 **Requirements:**
 - Step 2 must be completed first
 - MongoDB must have existing commentary data for the ticker/date
-- **Note:** Currently requires `quotePermId` mapping (see Limitations section)
 
 ## Output Structure
 
@@ -277,24 +276,6 @@ Optional:
 All steps produce detailed logs:
 - **Step 2**: `step2/summary/.../logs/{TICKER}.txt` - Full summary generation logs including prompts and responses
 - **Step 3**: `step3/output/.../logs/{TICKER}.txt` - Commentary comparison and integration details
-
-## Limitations
-
-### Step 3 (MongoDB Integration)
-
-**Current Limitation:**
-- Step 3 requires existing commentary data in MongoDB with `quotePermId` field
-- The mapping from `ticker` → `quotePermId` is not currently automated
-- MongoDB stores commentary using `quotePermId` (not ticker symbol)
-
-**Workaround:**
-- Use `--until-step 2` to run pipeline without MongoDB integration
-- Step 2 output provides complete news summary that can be used independently
-- For Step 3, ensure the ticker has existing commentary data in MongoDB
-
-**Future Enhancement:**
-- Automated ticker → quotePermId mapping through additional MongoDB collections
-- Support for tickers without existing commentary data
 
 ## Troubleshooting
 
